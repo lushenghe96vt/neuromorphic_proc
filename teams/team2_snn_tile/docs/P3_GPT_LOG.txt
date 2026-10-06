@@ -1,0 +1,115 @@
+Session Report: SystemVerilog Digital SNN Tile RTL Refactoring
+1. Task or Question Worked On
+[My decision / project work]
+I worked on refactoring an existing SystemVerilog implementation of Team 2’s digital SNN tile rather than developing the RTL from scratch.
+The original implementation reflected an earlier interpretation of the architecture. I was confused about how the time-multiplexed neuron selection was supposed to work, especially whether the controller should sweep through all 32 neurons for each event or only update the neuron associated with the incoming AER source.
+I brought this question to the professor, and after that clarification I understood that the shared datapath should only process the targeted hidden neuron for an input event and, if that hidden neuron spikes, process the associated output neuron using the same datapath.
+The refactoring therefore focused on changing the existing RTL so that it matched the clarified architecture:
+- 16 hidden neurons and 16 output neurons,
+- source s updates hidden neuron s,
+- a hidden spike triggers processing of output neuron 16+s,
+- both passes reuse one shared arithmetic datapath,
+- the selected weight is captured from WEIGHT_IN,
+- STDP pre/post spike outputs are generated,
+- outgoing AER traffic is generated only when the output neuron spikes,
+- periodic background membrane leakage is supported.
+[AI-generated assistance]
+The AI helped interpret the clarified architecture and translate it into changes to the existing RTL structure. It suggested how the original FSM and datapath could be reorganized without replacing the entire design concept.
+2. Main Steps in My Reasoning
+[My decisions]
+My first step was identifying that my earlier understanding of “time multiplexed” was incorrect. I had been unsure whether one incoming AER event meant iterating through all 32 neuron states.
+After discussing this with the professor, I understood that time multiplexing meant reusing one physical arithmetic datapath for whichever logical neuron is being updated.
+From that clarification, I changed the neuron organization to:
+- neurons 0–15: hidden layer,
+- neurons 16–31: output layer.
+For an incoming source s:
+- hidden neuron s is processed first,
+- if it does not spike, the event ends,
+- if it spikes, output neuron 16+s is processed,
+- if the output neuron spikes, an outgoing AER event is generated.
+I decided to preserve the shared-datapath architecture and refactor the control logic around that interpretation rather than build separate hardware for each neuron.
+I also decided to latch the selected weight when the input event is accepted so that the same value is used for both hidden and output processing even if WEIGHT_IN changes during the event.
+I used the LIF update:
+V_leak = V_RESET + beta × (V_old - V_RESET)
+V_candidate = V_leak + W_scaled
+If the candidate voltage reaches threshold, the neuron spikes and is reset to V_RESET. Otherwise, the value is saturated to the signed Q4.8 range and written back.
+I later changed the leak policy from event-only leakage to a periodic background sweep so that neurons decay even when they are not receiving events.
+[AI-generated assistance]
+The AI suggested splitting the foreground processing into several FSM states so that the same arithmetic resources could be reused across multiple cycles.
+The AI also suggested implementing the background leak as a separate set of FSM states that reuse the same multiplier and membrane array.
+3. Prompts or Approaches Tried
+[My prompts / approaches]
+I asked the AI to help:
+- understand the professor’s clarification of time multiplexing,
+- refactor the existing SystemVerilog implementation to match that clarification,
+- update the neuron-selection logic for the 16-hidden / 16-output architecture,
+- add WEIGHT_IN[127:0],
+- select the correct 8-bit weight channel from the source index,
+- reuse the same captured weight for hidden and output processing,
+- add STDP_PRE_SPIKE and STDP_POST_SPIKE,
+- restructure the FSM into a multi-cycle shared datapath,
+- document the fixed-point LIF arithmetic,
+- compare possible leak strategies,
+- add periodic background leakage to the existing RTL,
+- allow foreground AER traffic to interrupt the background sweep safely.
+[AI-generated assistance]
+The AI proposed the following foreground state sequence:
+IDLE
+WAIT_INPUT_REQ_LOW
+READ_NEURON
+APPLY_LEAK
+ADD_WEIGHT
+THRESHOLD_CHECK
+WRITE_NEURON
+SEND_SPIKE
+WAIT_OUTPUT_ACK_LOW
+It also proposed the background states:
+LEAK_READ
+LEAK_APPLY
+LEAK_WRITE
+and suggested retaining the leak index so the sweep could resume after foreground processing.
+4. Important AI Responses or Suggestions
+[AI-generated]
+The AI suggested using a 5-bit logical neuron ID:
+- 0_ssss for hidden neuron s,
+- 1_ssss for output neuron 16+s.
+This made it possible to use one membrane array and one datapath for both layers.
+The AI suggested capturing the source index and selected weight when the input event is accepted.
+The AI suggested generating:
+- STDP_PRE_SPIKE[s] when the input event is accepted,
+- STDP_POST_SPIKE[s] when output neuron 16+s fires.
+The AI suggested generating the outgoing AER address as:
+{4'b0010, s}
+and holding the output request/address stable until AER_OUT_ACK is received.
+For leakage, the AI suggested reusing the same multiplier for both normal neuron processing and background decay instead of adding separate arithmetic hardware.
+The AI also suggested that background leakage should not:
+- add a synaptic weight,
+- perform threshold/spike generation,
+- create AER traffic,
+- generate STDP pulses.
+5. What I Accepted, Changed, or Rejected
+[My decisions]
+I accepted the professor’s clarification that time multiplexing means reusing one datapath for the currently selected neuron rather than sweeping all 32 neurons for every AER event.
+I refactored the original RTL around this interpretation.
+I accepted the two-pass hidden/output sequence:
+- hidden s first,
+- output 16+s only if hidden s spikes.
+I kept the existing shared-datapath concept but changed the neuron-selection and state-control behavior to match the clarified architecture.
+I accepted the use of a captured weight rather than continuously using the live WEIGHT_IN value.
+I accepted a multi-cycle FSM because it better matches the intended shared-datapath architecture and avoids placing all LIF arithmetic into one combinational path.
+I accepted the LIF equation based on applying leak first and then adding the captured weight.
+I accepted the current Q0.7 interpretation of the signed 8-bit weight as a Team-2 implementation assumption.
+I initially considered only applying leak when a neuron was accessed, but later changed the RTL to use periodic background decay.
+I accepted foreground AER traffic having priority over the background sweep, with the sweep resuming afterward.
+I did not implement:
+- one arithmetic unit per neuron,
+- a sweep of all 32 neurons for every input event,
+- a second dedicated multiplier for background leak.
+6. Remaining Questions or Limitations
+[My assessment / remaining limitations]
+The exact binary-point interpretation of the 8-bit weight is still an implementation assumption. The current RTL treats it as signed Q0.7 and converts it to Q4.8 before accumulation.
+The LIF constants, including beta, threshold, reset voltage, and the background leak period, are design choices rather than fixed values supplied by the professor.
+The periodic leak interval may need further tuning depending on the final desired membrane time constant.
+The refactored RTL is intended to validate the clarified architecture and control behavior. Timing, power, area, and robustness at the final subthreshold operating point still need to be evaluated later in the VLSI flow.
+[AI-generated limitation]
+The AI noted that the implemented digital LIF equation is a discrete approximation chosen for this architecture and does not exactly reproduce a continuous-time analog LIF neuron
